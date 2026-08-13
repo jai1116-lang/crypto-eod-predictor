@@ -1,0 +1,11 @@
+Run time: 2026-08-12 18:54:06 EDT
+Coin: ethereum
+Current price: $1,875.97
+Predicted EOD price: $1,872.38
+90% interval: $1,834.36 - $1,910.40
+Implied move: -0.19%
+24h news sentiment (GDELT avg tone): -23.00
+Training examples: 90
+CV residual std: 1.23%
+
+Top headlines:

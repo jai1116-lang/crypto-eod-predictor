@@ -1,96 +1,122 @@
 """
 fetch_news_sentiment.py
 ------------------------
-Pulls LIVE news sentiment from the GDELT DOC 2.0 API (free, no API key,
-covers global news coverage in 65 languages, updated every 15 minutes).
+Pulls LIVE crypto sentiment data from free, no-key sources:
 
-Two things are fetched:
-  - a daily "average tone" timeline for the trailing N days (used as a
-    training feature, matched day-by-day against price history)
-  - today's most relevant headlines (for a human-readable news digest
-    alongside the numeric prediction)
-
-Tone is GDELT's sentiment score: roughly -100 (extremely negative) to
-+100 (extremely positive); real-world news tone is almost always in the
--10 to +10 range.
-
-Docs: https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/
+  - Crypto Fear & Greed Index (alternative.me) -- a purpose-built daily
+    crypto market sentiment score (0 = extreme fear, 100 = extreme greed),
+    rescaled here to roughly -50..+50 so it behaves like a "tone" score.
+    This is market-wide (not per-coin), which is a reasonable simplification
+    since overall market mood moves most tokens together.
+  - Real headlines pulled fresh every run from a chain of live RSS/news
+    feeds (CoinTelegraph -> CryptoPanic -> CryptoCompare), tried in order
+    until one returns results. Headlines are supplementary context for
+    the dashboard, not a model input -- if ALL sources are down we return
+    an empty list rather than failing the whole run.
 """
 
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
 import requests
 import pandas as pd
 
-BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+FNG_URL = "https://api.alternative.me/fng/"
+COINTELEGRAPH_RSS_URL = "https://cointelegraph.com/rss"
+CRYPTOPANIC_RSS_URL = "https://cryptopanic.com/news/rss/"
+CRYPTOCOMPARE_NEWS_URL = "https://min-api.cryptocompare.com/data/v2/news/"
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; crypto-forecast-dashboard/1.0)"}
 
 
 def get_daily_tone_timeline(query: str, days: int = 90) -> pd.DataFrame:
-    """Returns a DataFrame with columns [date, tone] -- one average tone
-    value per day for the trailing `days` days matching the query."""
-    r = requests.get(
-        BASE_URL,
-        params={
-            "query": query,
-            "mode": "timelinetone",
-            "format": "json",
-            "timespan": f"{days}d",
-        },
-        timeout=30,
-    )
+    """Returns a DataFrame with columns [date, tone] -- one sentiment
+    value per day for the trailing `days` days. `query` is accepted for
+    interface compatibility but unused (Fear & Greed is market-wide)."""
+    r = requests.get(FNG_URL, params={"limit": days, "format": "json"}, timeout=20)
     r.raise_for_status()
-    data = r.json()
-    points = data["timeline"][0]["data"]  # [{date, value}, ...]
-    df = pd.DataFrame(points)
-    df["date"] = pd.to_datetime(df["date"]).dt.date
-    df = df.rename(columns={"value": "tone"})[["date", "tone"]]
-    return df
+    data = r.json()["data"]
+    rows = []
+    for d in data:
+        date = datetime.fromtimestamp(int(d["timestamp"]), tz=timezone.utc).date()
+        tone = float(d["value"]) - 50
+        rows.append({"date": date, "tone": tone})
+    return pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
 
 
 def get_current_sentiment(query: str, hours: int = 24) -> float:
-    """Average tone over the trailing `hours` hours (today's read)."""
-    r = requests.get(
-        BASE_URL,
-        params={
-            "query": query,
-            "mode": "timelinetone",
-            "format": "json",
-            "timespan": f"{hours}h",
-        },
-        timeout=30,
-    )
+    """Latest Fear & Greed reading (index updates once daily)."""
+    r = requests.get(FNG_URL, params={"limit": 1, "format": "json"}, timeout=20)
     r.raise_for_status()
-    points = r.json()["timeline"][0]["data"]
-    return sum(p["value"] for p in points) / len(points) if points else 0.0
+    d = r.json()["data"][0]
+    return float(d["value"]) - 50
 
 
-def get_recent_headlines(query: str, max_records: int = 8, hours: int = 24) -> list:
-    """Returns a list of {title, url, tone, source, seendate} dicts."""
-    r = requests.get(
-        BASE_URL,
-        params={
-            "query": query,
-            "mode": "artlist",
-            "format": "json",
-            "timespan": f"{hours}h",
-            "maxrecords": max_records,
-            "sort": "hybridrel",
-        },
-        timeout=30,
-    )
+def _parse_rss(xml_bytes: bytes, max_records: int, default_domain: str) -> list:
+    root = ET.fromstring(xml_bytes)
+    items = root.findall(".//item")[:max_records]
+    results = []
+    for item in items:
+        title_el = item.find("title")
+        link_el = item.find("link")
+        title = title_el.text.strip() if title_el is not None and title_el.text else None
+        link = link_el.text.strip() if link_el is not None and link_el.text else ""
+        if not title:
+            continue
+        domain = urlparse(link).netloc or default_domain
+        results.append({"title": title, "url": link, "domain": domain, "seendate": None, "tone": 0.0})
+    return results
+
+
+def _from_cointelegraph(max_records: int) -> list:
+    r = requests.get(COINTELEGRAPH_RSS_URL, headers=HEADERS, timeout=15)
     r.raise_for_status()
-    articles = r.json().get("articles", [])
+    return _parse_rss(r.content, max_records, "cointelegraph.com")
+
+
+def _from_cryptopanic(max_records: int) -> list:
+    r = requests.get(CRYPTOPANIC_RSS_URL, headers=HEADERS, timeout=15)
+    r.raise_for_status()
+    return _parse_rss(r.content, max_records, "cryptopanic.com")
+
+
+def _from_cryptocompare(max_records: int) -> list:
+    r = requests.get(CRYPTOCOMPARE_NEWS_URL, params={"lang": "EN"}, headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    articles = r.json().get("Data", [])[:max_records]
     return [
         {
             "title": a.get("title"),
             "url": a.get("url"),
-            "domain": a.get("domain"),
-            "seendate": a.get("seendate"),
-            "tone": a.get("tone"),
+            "domain": (a.get("source_info") or {}).get("name") or a.get("source", ""),
+            "seendate": a.get("published_on"),
+            "tone": 0.0,
         }
         for a in articles
     ]
 
 
+def get_recent_headlines(query: str, max_records: int = 8, hours: int = 24) -> list:
+    """Returns a list of {title, url, tone, domain, seendate} dicts,
+    pulled fresh every call. Tries each live source in order until one
+    returns results; returns an empty list only if all are unavailable."""
+    sources = [
+        ("CoinTelegraph", _from_cointelegraph),
+        ("CryptoPanic", _from_cryptopanic),
+        ("CryptoCompare", _from_cryptocompare),
+    ]
+    for source_name, fetch_fn in sources:
+        try:
+            results = fetch_fn(max_records)
+            if results:
+                return results
+        except Exception:
+            continue
+    print("  (headlines unavailable from any source this run)")
+    return []
+
+
 if __name__ == "__main__":
-    print("Current sentiment (bitcoin, last 24h):", get_current_sentiment("bitcoin"))
+    print("Current Fear & Greed sentiment:", get_current_sentiment("bitcoin"))
     for h in get_recent_headlines("bitcoin", max_records=5):
         print("-", h["title"], f"({h['domain']})")

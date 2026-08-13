@@ -1,0 +1,11 @@
+Run time: 2026-08-12 18:53:49 EDT
+Coin: bitcoin
+Current price: $63,355.00
+Predicted EOD price: $63,260.21
+90% interval: $62,332.20 - $64,188.22
+Implied move: -0.15%
+24h news sentiment (GDELT avg tone): -23.00
+Training examples: 90
+CV residual std: 0.89%
+
+Top headlines:

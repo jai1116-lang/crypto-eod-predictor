@@ -82,11 +82,6 @@ def run(coin_id: str, query: str, vs_currency: str = "usd", history_days: int = 
     model = Ridge(alpha=1.0)
     model.fit(X, y)
 
-    # Honest out-of-sample residuals via time-series cross-validation,
-    # used to build the uncertainty band (fitting-then-scoring on the
-    # same rows would understate real error). TimeSeriesSplit only
-    # scores later folds (never the first training chunk), so we
-    # collect those out-of-fold residuals manually.
     n_splits = min(5, max(2, len(table) // 10))
     cv = TimeSeriesSplit(n_splits=n_splits)
     residuals = []
@@ -125,6 +120,18 @@ def run(coin_id: str, query: str, vs_currency: str = "usd", history_days: int = 
         pred_pct_change, current_sentiment, len(table), residual_std, headlines,
     )
     print(f"\nSaved chart + report to {OUT_DIR}/")
+
+    return {
+        "coin_id": coin_id,
+        "current_price": current_price,
+        "predicted_price": predicted_price,
+        "lower": lower,
+        "upper": upper,
+        "pct_move": pred_pct_change,
+        "sentiment": current_sentiment,
+        "n_train": len(table),
+        "residual_std": residual_std,
+    }
 
 
 def _plot(hourly, now, current_price, predicted_price, lower, upper, coin_id):

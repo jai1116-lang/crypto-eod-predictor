@@ -1,0 +1,11 @@
+Run time: 2026-08-12 18:54:22 EDT
+Coin: binancecoin
+Current price: $609.20
+Predicted EOD price: $608.65
+90% interval: $599.14 - $618.16
+Implied move: -0.09%
+24h news sentiment (GDELT avg tone): -23.00
+Training examples: 90
+CV residual std: 0.95%
+
+Top headlines:
